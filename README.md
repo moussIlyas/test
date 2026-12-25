@@ -10,9 +10,10 @@ version précédente (voir « Différences avec la v3 » plus bas). Le dossier p
 ## Commande unique
 
 ```bash
-python -m venv .venv --system-site-packages     # ou un venv neuf
-.venv/Scripts/activate                         # Linux : source .venv/bin/activate
-pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu128
+python -m venv .venv
+source .venv/bin/activate                      # Windows : .venv/Scripts/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128  # GPU (cu126/cu124 si besoin)
+pip install -r requirements.txt
 python run_all.py
 ```
 
@@ -72,10 +73,16 @@ amendement 2).
 Installation (environnement Python 3.8 séparé, car AnoGen dépend de CompVis LDM / torch 1.x) :
 
 ```bash
-python scripts/setup_anogen.py          # clone AnoGen, crée .venv, télécharge model.ckpt (~4 Go)
+python scripts/setup_anogen.py          # clone AnoGen, crée .venv (Python 3.8), télécharge model.ckpt (~4 Go)
 python src/generate.py --train-embeddings --categories cable --seeds 42 --n 4   # test rapide
 python src/generate.py                  # 120 images × 3 catégories × 3 graines
 python run_all.py --from generatif      # métriques, détection, analyse
+```
+
+Si Python 3.8 n'est pas installé sur le serveur (ex. Python 3.13) :
+```bash
+conda create -n anogen python=3.8 -y && conda activate anogen   # ou : uv python install 3.8
+ANOGEN_PYTHON=$(which python) python scripts/setup_anogen.py --no-venv
 ```
 
 Variables d'environnement utiles : `ANOGEN_ROOT` (dossier `DIFFUSION`), `ANOGEN_PYTHON`

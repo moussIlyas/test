@@ -1,7 +1,13 @@
-# Python 3.11.9 ; torch/torchvision : index CUDA 12.8
-# pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu128
-accelerate==1.16.0
-diffusers==0.43.0
+# Environnement principal (détection, métriques, analyse) — Python >= 3.11 (3.11 / 3.13).
+# La génération AnoGen utilise un environnement séparé Python 3.8 :
+#   python scripts/setup_anogen.py
+#
+# Sur une machine GPU, installer FIRST les roues PyTorch correspondant au driver CUDA,
+# puis les autres dépendances (sans forcer la version locale +cuxxx) :
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+#   pip install -r requirements.txt
+# (remplacer cu128 par cu126 / cu124 si le driver est plus ancien ; sur CPU, la
+#  seconde commande suffit et installe les roues PyTorch standard.)
 huggingface_hub==2.7.0
 matplotlib==3.11.2
 numpy==2.4.6
@@ -13,8 +19,8 @@ PyYAML==6.0.3
 safetensors==0.8.0
 scikit-learn==1.9.1
 scipy==1.17.1
-torch==2.11.0+cu128
-torchvision==0.26.0+cu128
+torch>=2.6,<3
+torchvision>=0.21,<3
 tqdm==4.70.1
 transformers==5.27.1
 pypandoc_binary==1.17
