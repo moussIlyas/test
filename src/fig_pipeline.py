@@ -29,7 +29,7 @@ def main():
     box(ax, 0.00, 0.70, 0.17, 0.22, "MVTec AD\ntrain/good\n(normaux)", blue)
     box(ax, 0.00, 0.38, 0.17, 0.22, "K = 3 défauts réels\npar type CONNU\n(+ masques)", blue)
     box(ax, 0.00, 0.06, 0.17, 0.22, "Évaluation : types\nconnus + types RARES\n(jamais vus)", grey)
-    box(ax, 0.23, 0.70, 0.22, 0.22, "SD v1.5 Inpainting\nmasques procéduraux\nsauvegardés, sans test", green)
+    box(ax, 0.23, 0.70, 0.22, 0.22, "AnoGen (amendement 2)\nembedding K=3 types connus\n+ masques procéduraux", green)
     box(ax, 0.23, 0.38, 0.22, 0.22, "Augmentation classique\n(rotation, translation,\nphotométrie, sans flip)", orange)
     box(ax, 0.51, 0.70, 0.19, 0.22, "R3 : réel + 120\nsynthétiques", green)
     box(ax, 0.51, 0.38, 0.19, 0.22, "R2 : réel + 120\ncopies augmentées", orange)

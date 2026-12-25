@@ -1,13 +1,15 @@
-"""Génération de défauts synthétiques par Stable Diffusion Inpainting.
+"""Génération de défauts synthétiques par AnoGen (few-shot anomaly generation).
 
-Entrées : uniquement les images `train_normal` (train/good hors validation).
+Entrées : uniquement les images `train_normal` (train/good hors validation) et,
+pour apprendre les embeddings des types CONNUS, les K=3 défauts réels de
+`configs/splits.json`. Les types rares et les images de test d'évaluation ne
+sont jamais utilisés pour la génération ni le conditionnement.
+
 Masques procéduraux SAUVEGARDÉS (ils servent d'étiquettes pixel au détecteur).
-Les prompts ne nomment que des types de défaut « connus » ou des dommages
-génériques : les types rares ne sont jamais nommés.
 
-kind = "defaut"  : prompts de défaut (régime R3)
-kind = "temoin"  : même image, même masque, prompt « surface intacte »
-                   (ablation : mesure l'effet des seuls artefacts d'inpainting)
+kind = "defaut"  : embedding d'un type connu + image normale + masque (régime R3)
+kind = "temoin"  : même image, même masque, inpainting inconditionnel sans
+                   embedding de défaut (ablation : artefacts seuls)
 """
 
 from __future__ import annotations
@@ -19,58 +21,19 @@ import time
 from pathlib import Path
 
 import numpy as np
-import torch
 from PIL import Image, ImageDraw, ImageFilter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.common import CFG, SIZE, SYNTH, get_splits, set_seed  # noqa: E402
+from src import anogen  # noqa: E402
+from src.common import CFG, SIZE, SYNTH, ROOT, get_splits, set_seed  # noqa: E402
 
 G = CFG["generator"]
 DSIZE = G["diffusion_size"]
-
-NEG = ("cartoon, illustration, drawing, painting, text, watermark, blurry, "
-       "low quality, multiple objects, unrealistic")
-TEMOIN_PROMPT = ("clean intact undamaged surface, same material and color, "
-                 "seamless, realistic industrial photograph, high detail")
-
-# (nom, forme du masque, prompt). Uniquement types CONNUS + dommages génériques.
-DEFECTS = {
-    "cable": [
-        ("isolant_interne_coupe", "coupure",
-         "macro photo of an electrical wire with a cut in its colored insulation "
-         "exposing shiny copper strands, industrial defect"),
-        ("brins_tordus", "fissure",
-         "macro photo of bent copper wire strands sticking out of a cable, "
-         "industrial defect"),
-        ("dommage_generique", "tache",
-         "macro photo of a damaged cable surface with scratches and torn plastic, "
-         "industrial defect"),
-    ],
-    "transistor": [
-        ("boitier_endommage", "eclat",
-         "macro photo of a black plastic transistor case with a crack and a "
-         "chipped corner, industrial defect"),
-        ("rayure_boitier", "fissure",
-         "macro photo of a deep scratch on black plastic electronic component, "
-         "industrial defect"),
-        ("dommage_generique", "tache",
-         "macro photo of a burnt and damaged electronic component surface, "
-         "industrial defect"),
-    ],
-    "screw": [
-        ("pointe_abimee", "eclat",
-         "macro photo of a damaged deformed metal screw tip, industrial defect"),
-        ("rayure_tete", "fissure",
-         "macro photo of a deep scratch on a metal screw head, industrial defect"),
-        ("rayure_col", "fissure",
-         "macro photo of a scratch on the smooth neck of a metal screw, "
-         "industrial defect"),
-    ],
-}
+SHAPES = ["coupure", "fissure", "tache", "eclat"]
 
 
 # --------------------------------------------------------------------------
-# Masques procéduraux
+# Masques procéduraux (inchangés par rapport au protocole initial)
 # --------------------------------------------------------------------------
 def object_mask(img: Image.Image, cat: str) -> np.ndarray:
     """Région d'intérêt où placer un défaut, propre à chaque catégorie."""
@@ -143,65 +106,88 @@ def make_mask(img: Image.Image, shape: str, rng, cat: str) -> Image.Image:
     return Image.fromarray(((a & objd) * 255).astype(np.uint8))
 
 
-# --------------------------------------------------------------------------
-def load_pipe(device):
-    from diffusers import StableDiffusionInpaintPipeline
-    pipe = StableDiffusionInpaintPipeline.from_pretrained(
-        G["model_id"], torch_dtype=torch.float16, variant="fp16",
-        safety_checker=None, requires_safety_checker=False,
-    ).to(device)
-    pipe.set_progress_bar_config(disable=True)
-    pipe.enable_attention_slicing()
-    return pipe
-
-
 def composite(base: Image.Image, gen: Image.Image, inpaint_mask: Image.Image) -> Image.Image:
     soft = np.asarray(inpaint_mask.filter(ImageFilter.GaussianBlur(3)), dtype=np.float32)[..., None] / 255
     out = soft * np.asarray(gen, np.float32) + (1 - soft) * np.asarray(base, np.float32)
     return Image.fromarray(out.clip(0, 255).astype(np.uint8))
 
 
-def generate(cat: str, seed: int, kind: str, n: int, pipe, device, batch: int = 4) -> None:
+def _resolve(path: str, cat: str) -> Path:
+    """Les splits étant figés, retrouver l'image même si le chemin vient d'un autre OS."""
+    p = Path(path)
+    if p.exists():
+        return p
+    alt = ROOT / CFG["data"]["root"] / cat / "train" / "good" / p.name
+    return alt if alt.exists() else p
+
+
+# --------------------------------------------------------------------------
+def generate(cat: str, seed: int, kind: str, n: int) -> None:
     out = SYNTH / kind / f"seed{seed}" / cat
     (out / "masks").mkdir(parents=True, exist_ok=True)
+    tmp = ROOT / "cache" / "anogen" / "io"
+    tmp.mkdir(parents=True, exist_ok=True)
+
     # Même rng pour 'defaut' et 'temoin' => mêmes bases et mêmes masques (appariement).
     cat_idx = CFG["data"]["categories"].index(cat)
     rng = np.random.default_rng(seed * 1000 + cat_idx)
     bases_all = get_splits()[cat]["train_normal"]
-    specs = DEFECTS[cat]
-    meta = []
+    known = anogen.known_types(cat)
+    control = "temoin" if kind == "temoin" else "defaut"
+
+    # 1) Prépare les (image normale, masque) exactement comme la version SD v1.5.
+    plan = []
+    for i in range(n):
+        dtype = known[i % len(known)]
+        shape = SHAPES[i % len(SHAPES)]
+        bpath = _resolve(bases_all[int(rng.integers(len(bases_all)))], cat)
+        base = Image.open(bpath).convert("RGB").resize((DSIZE, DSIZE), Image.Resampling.LANCZOS)
+        core = make_mask(base, shape, rng, cat)
+        dil = core.filter(ImageFilter.MaxFilter(9))
+        sid = f"{i:03d}"
+        base_p, mask_p = tmp / f"{cat}_seed{seed}_{sid}_base.png", tmp / f"{cat}_seed{seed}_{sid}_mask.png"
+        base.resize((G["anogen_size"], G["anogen_size"]), Image.Resampling.LANCZOS).save(base_p)
+        dil.resize((G["anogen_size"], G["anogen_size"]), Image.Resampling.BILINEAR).save(mask_p)
+        plan.append({
+            "i": i, "id": sid, "dtype": dtype, "shape": shape, "bpath": bpath,
+            "base": base, "core": core, "dil": dil,
+            "image": str(base_p.resolve()), "mask": str(mask_p.resolve()),
+            "seed": seed * 100_000 + cat_idx * 10_000 + i,
+        })
+
+    # 2) Appelle AnoGen par groupe d'embedding (1 chargement du LDM par type connu).
     t0 = time.time()
-    for start in range(0, n, batch):
-        idx = list(range(start, min(n, start + batch)))
-        bases, masks, inpaint, prompts, items = [], [], [], [], []
-        for i in idx:
-            name, shape, prompt = specs[i % len(specs)]
-            bpath = bases_all[int(rng.integers(len(bases_all)))]
-            base = Image.open(bpath).convert("RGB").resize((DSIZE, DSIZE), Image.Resampling.LANCZOS)
-            core = make_mask(base, shape, rng, cat)
-            dil = core.filter(ImageFilter.MaxFilter(9))
-            bases.append(base); masks.append(core); inpaint.append(dil)
-            prompts.append(TEMOIN_PROMPT if kind == "temoin" else prompt)
-            items.append((i, name, bpath))
-        g = torch.Generator(device=device.type).manual_seed(seed * 100_000 + cat_idx * 10_000 + start)
-        imgs = pipe(prompt=prompts, negative_prompt=[NEG] * len(prompts), image=bases,
-                    mask_image=inpaint, height=DSIZE, width=DSIZE,
-                    num_inference_steps=G["steps"], guidance_scale=G["guidance_scale"],
-                    generator=g).images
-        for (i, name, bpath), base, core, dil, img in zip(items, bases, masks, inpaint, imgs):
-            if G["composite_outside_mask"]:
-                img = composite(base, img, dil)
-            img.resize((SIZE, SIZE), Image.Resampling.LANCZOS).save(out / f"synth_{i:03d}.png")
-            lab = dil.resize((SIZE, SIZE), Image.Resampling.NEAREST)
-            lab.save(out / "masks" / f"synth_{i:03d}_mask.png")
-            a = np.asarray(base, np.float32); b = np.asarray(img, np.float32)
-            mm = np.asarray(dil) > 127
-            meta.append({
-                "image": f"synth_{i:03d}.png", "mask": f"masks/synth_{i:03d}_mask.png",
-                "defaut": name, "prompt": prompts[idx.index(i)], "base": Path(bpath).name,
-                "surface_pct": float(100 * mm.mean()),
-                "ecart_moyen_masque": float(np.abs(a[mm] - b[mm]).mean()),
-            })
+    by_dtype: dict[str, list[dict]] = {}
+    for it in plan:
+        by_dtype.setdefault(it["dtype"], []).append(it)
+    results: dict[str, Image.Image] = {}
+    for dtype, grp in by_dtype.items():
+        emb = None if control == "temoin" else anogen.embedding_path(cat, dtype)
+        imgs = anogen.run_batch(grp, emb, control=control)
+        results.update({it["id"]: img for it, img in zip(grp, imgs)})
+
+    # 3) Recolle l'extérieur du masque et écrit le contrat image + masque + meta.json.
+    meta = []
+    for it in plan:
+        sid, base, dil, img = it["id"], it["base"], it["dil"], results[it["id"]]
+        base_s = base.resize((SIZE, SIZE), Image.Resampling.LANCZOS)
+        lab = dil.resize((SIZE, SIZE), Image.Resampling.NEAREST)
+        dil_s = dil.resize((SIZE, SIZE), Image.Resampling.BILINEAR)
+        if G.get("composite_outside_mask", True):
+            img = composite(base_s, img, dil_s)
+        img.resize((SIZE, SIZE), Image.Resampling.LANCZOS).save(out / f"synth_{sid}.png")
+        lab.save(out / "masks" / f"synth_{sid}_mask.png")
+        a, b = np.asarray(base_s, np.float32), np.asarray(img, np.float32)
+        mm = np.asarray(lab) > 127
+        meta.append({
+            "image": f"synth_{sid}.png", "mask": f"masks/synth_{sid}_mask.png",
+            "defaut": it["dtype"],
+            "prompt": "*" if control == "defaut" else "(inconditionnel)",
+            "embedding": f"{cat}_{it['dtype']}" if control == "defaut" else None,
+            "base": Path(it["bpath"]).name,
+            "surface_pct": float(100 * mm.mean()),
+            "ecart_moyen_masque": float(np.abs(a[mm] - b[mm]).mean()),
+        })
     (out / "meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"[{kind} seed={seed}] {cat}: {len(meta)} images en {time.time() - t0:.0f}s -> {out}")
 
@@ -209,13 +195,14 @@ def generate(cat: str, seed: int, kind: str, n: int, pipe, device, batch: int = 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", type=int, nargs="+", default=CFG["seeds"])
-    ap.add_argument("--kinds", nargs="+", default=["defaut", "temoin"])
+    ap.add_argument("--kinds", nargs="+", default=["defaut"])
     ap.add_argument("--categories", nargs="+", default=CFG["data"]["categories"])
     ap.add_argument("--n", type=int, default=G["n_per_category"])
-    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--force", action="store_true", help="refaire les images même si meta.json existe")
+    ap.add_argument("--train-embeddings", action="store_true",
+                    help="ré-entraîner les embeddings AnoGen sur les K=3 défauts réels")
     a = ap.parse_args()
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    pipe = load_pipe(device)
+    anogen.ensure_embeddings(a.categories, force=a.train_embeddings)
     for kind in a.kinds:
         for seed in a.seeds:
             for cat in a.categories:
@@ -224,7 +211,7 @@ def main():
                     print(f"skip {done}")
                     continue
                 set_seed(seed)
-                generate(cat, seed, kind, a.n, pipe, device)
+                generate(cat, seed, kind, a.n)
 
 
 if __name__ == "__main__":

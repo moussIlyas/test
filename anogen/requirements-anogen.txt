@@ -1,0 +1,20 @@
+# Environnement legacy pour AnoGen (CompVis LDM), Python 3.8 / CUDA 11.x.
+# Les versions sont volontairement anciennes : pytorch_lightning 1.5.9 et
+# transformers 4.18.0 sont requis par DIFFUSION/main.py et ldm/.
+torch==1.13.1+cu117
+torchvision==0.14.1+cu117
+numpy==1.22.3
+pytorch_lightning==1.5.9
+transformers==4.18.0
+omegaconf==2.3.0
+einops==0.8.0
+kornia==0.6.12
+Pillow==9.0.1
+PyYAML==6.0.2
+tqdm==4.63.0
+scipy==1.10.1
+natsort==8.4.0
+albumentations==1.4.20
+packaging==24.1
+pydantic==1.8.2
+taming-transformers-rom1504==0.0.6

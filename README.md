@@ -41,13 +41,15 @@ Test des métriques : `python tests/test_metrics.py`.
   - R1 réel : `train/good` + K défauts réels ;
   - R2 réel + augmentation classique : R1 + 120 copies augmentées des défauts réels
     (rotation ±10°, translation, échelle, luminosité/contraste, flou ; **pas de flip**) ;
-  - R3 réel + synthétique : R1 + 120 défauts Stable Diffusion v1.5 Inpainting.
+  - R3 réel + synthétique : R1 + 120 défauts AnoGen (amendement 2 ; SD v1.5 Inpainting dans le protocole initial).
 - **Détecteur** : PatchCore (WideResNet50, coreset 10 %) fusionné avec une tête logistique
   supervisée sur les features de patch. Les défauts servent donc réellement **comme
   défauts**. Fusion z(PatchCore) + z(tête), normalisée sur un `train/good` tenu à l'écart.
-- **Générateur** : uniquement des images `train/good`, masques procéduraux sur l'objet,
-  **masques sauvegardés** (étiquettes pixel), pixels hors masque recollés depuis la source,
-  prompts limités aux types connus et à des dommages génériques. Le test n'est jamais utilisé.
+- **Générateur (amendement 2)** : AnoGen — une image de `train/good` + un masque procédural
+  sur l'objet + un embedding appris sur les K=3 défauts réels d'un type **connu** ; **masques
+  sauvegardés** (étiquettes pixel), pixels hors masque recollés depuis la source. Les types
+  rares ne sont jamais utilisés pour l'entraînement ni la génération, et le test d'évaluation
+  n'est jamais utilisé.
 - **Graines** : 42, 43, 44. Elles agissent sur la génération, le coreset, l'augmentation et la tête.
 - **Métriques** : AUROC image, AUROC pixel, AUPRO (FPR ≤ 0,3) sur les sous-ensembles
   `rare`, `known` et `all` ; gain relatif par rapport à R2 ; KID / FID (indicatif) ;
@@ -56,9 +58,36 @@ Test des métriques : `python tests/test_metrics.py`.
 - **Règle de décision** : un gain est retenu si la moyenne sur 3 graines est > 0, si
   l'IC 95 % bootstrap apparié exclut 0, et si l'écart dépasse l'écart-type inter-graines.
 - **Ablations** (3 graines × 3 catégories) : PatchCore seul, tête seule, synthétique seul,
-  dose (30/60/120), sans quasi-dupliqués, témoin d'inpainting « surface intacte ».
+  dose (30/60/120), sans quasi-dupliqués, témoin sans défaut (inconditionnel avec AnoGen).
 
-## Résultats principaux (types rares, moyenne sur 3 graines)
+## Amendement 2 : utilisation d'AnoGen (ECCV 2024)
+
+Le générateur SD v1.5 Inpainting a été remplacé par **AnoGen** (`https://github.com/gaobb/AnoGen`)
+parce que le modèle générique ré-imaginait une surface normale au lieu d'un défaut. AnoGen
+apprend un embedding visuel par type de défaut **connu** à partir des K=3 vrais défauts du
+split figé, puis peint ce défaut dans le masque procédural. Budget, graines, splits, masques
+et contrat `image + masque + meta.json` sont inchangés (voir `configs/protocol.yaml`,
+amendement 2).
+
+Installation (environnement Python 3.8 séparé, car AnoGen dépend de CompVis LDM / torch 1.x) :
+
+```bash
+python scripts/setup_anogen.py          # clone AnoGen, crée .venv, télécharge model.ckpt (~4 Go)
+python src/generate.py --train-embeddings --categories cable --seeds 42 --n 4   # test rapide
+python src/generate.py                  # 120 images × 3 catégories × 3 graines
+python run_all.py --from generatif      # métriques, détection, analyse
+```
+
+Variables d'environnement utiles : `ANOGEN_ROOT` (dossier `DIFFUSION`), `ANOGEN_PYTHON`
+(interpréteur du venv legacy). `configs/protocol.yaml:generator.embedding_mode` :
+`custom` (défaut, embeddings appris sur nos K=3 réels) ou `official` (ceux de
+`DIFFUSION/logs/`, **à utiliser avec prudence** : ils ont vu tous les défauts MVTec du type).
+Ne pas utiliser le dataset HF `csgaobb/AnoGen-MVTec-VisA` pour R3 : il contient des types rares.
+
+Le témoin (`--kinds defaut temoin`) est désormais un inpainting inconditionnel sur les mêmes
+bases et masques, sans embedding de défaut. Par défaut, seule la série `defaut` est générée.
+
+## Résultats principaux (protocole initial, SD v1.5 Inpainting ; types rares, moyenne sur 3 graines)
 
 | Catégorie | R1 réel : AUROC / AUPRO | R2 aug. classique | R3 synthétique | Verdict R3 − R1 (img / PRO) |
 |---|---|---|---|---|

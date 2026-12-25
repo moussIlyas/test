@@ -5,7 +5,7 @@
 
 Étapes (chacune est idempotente : ce qui existe déjà est sauté) :
   1. data       vérifie / extrait MVTec AD (voir scripts/download_mvtec.py)
-  2. generation 120 défauts synthétiques x 3 catégories x 3 graines (+ témoin)
+  2. generation 120 défauts AnoGen x 3 catégories x 3 graines (+ témoin éventuel)
   3. generatif  fidélité, couverture, quasi-duplication (écrit les drapeaux de filtrage)
   4. detection  R1/R2/R3 + ablations, 3 graines
   5. analyse    agrégats, bootstrap, typologie d'erreurs, figures, tableaux LaTeX

@@ -26,17 +26,27 @@ data:
 seeds: [42, 43, 44]
 
 generator:
-  model_id: stable-diffusion-v1-5/stable-diffusion-inpainting
-  n_per_category: 120
-  diffusion_size: 512
-  steps: 30
-  guidance_scale: 7.5
+  name: anogen                   # AMENDEMENT 2 : AnoGen (ECCV 2024) remplace SD v1.5 Inpainting
+  n_per_category: 120            # budget inchangé
+  diffusion_size: 512            # taille des masques procéduraux (inchangée)
+  anogen_size: 256               # résolution native du LDM AnoGen
+  embedding_mode: custom         # custom : embeddings appris sur NOS K=3 réels ; official : DIFFUSION/logs
+  anogen_root: external/AnoGen/DIFFUSION
+  python: null                   # défaut : .venv dans le parent de anogen_root, sinon ANOGEN_PYTHON
+  ckpt_path: models/ldm/text2img-large/model.ckpt
+  eval_config: configs/latent-diffusion/txt2img-1p4B-eval_with_tokens.yaml
+  finetune_config: configs/latent-diffusion/txt2img-1p4B-finetune.yaml
+  init_word: defect
+  ddim_steps: 50
+  guidance_scale: 10.0
+  ddim_eta: 0.0
+  train_max_steps: 6100
   # Pixels hors masque recollés depuis l'image source (évite le flou VAE global).
   composite_outside_mask: true
   # Aucun flip/rotation des images de base (le flip crée de faux « cable_swap »).
   flip_base: false
-  # Les prompts ne nomment que des types CONNUS + des dommages génériques ;
-  # les types rares ne sont jamais nommés.
+  # Un embedding par type CONNU uniquement, appris sur les K=3 défauts réels
+  # de configs/splits.json ; les types rares ne sont jamais nommés ni vus.
 
 regimes:
   R1_reel: "train/good + K défauts réels par type connu"
@@ -91,7 +101,7 @@ ablations:   # toutes sur 3 graines × 3 catégories
   - synthetique_seul      # R3 sans les K défauts réels
   - dose                  # N synthétiques ∈ {30, 60, 120}
   - sans_quasi_dupliques  # R3 privé des synthétiques sous le seuil
-  - temoin_inpainting     # inpainting « surface intacte » (artefacts sans défaut)
+  - temoin_inpainting     # inpainting sans embedding de défaut (artefacts seuls ; amendement 2)
 
 error_analysis:
   threshold: 99e centile des scores image sur train/good tenu à l'écart
@@ -106,4 +116,20 @@ error_analysis:
 # Motivation : une part des inpaintings modifie à peine la zone (écart < 5).
 # Correctif technique sans effet sur le protocole : placement des masques
 # restreint à l'objet (le premier essai plaçait des masques sur le fond).
+# -----------------------------------------------------------------------------
+# AMENDEMENT 2 (2026-12-25) — remplacement du générateur par AnoGen
+# (Gao et al., ECCV 2024 ; https://github.com/gaobb/AnoGen), motivé par
+# l'échec de SD v1.5 Inpainting non adapté au domaine (amendement 1).
+# INCHANGÉ : catégories, splits, définition des types rares, K=3, budget 120
+# images/catégorie/graine, graines [42,43,44], masques procéduraux sauvegardés,
+# contrat image + masque + meta.json, détecteur et règles de décision.
+# CHANGÉ :
+#   - les embeddings sont appris par textual inversion sur les K=3 défauts réels
+#     des seuls types CONNUS (9 embeddings), et jamais sur les types rares ;
+#   - la condition est un embedding visuel + image normale + masque (256 px),
+#     au lieu d'un prompt texte dans SD v1.5 Inpainting ;
+#   - le témoin est un inpainting inconditionnel (même masque, aucun embedding
+#     de défaut) à la place du prompt « surface intacte ».
+# Les résultats SD v1.5 déjà publiés restent ceux du protocole initial ; toute
+# nouvelle exécution doit être rapportée séparément comme amendement 2.
 # -----------------------------------------------------------------------------
